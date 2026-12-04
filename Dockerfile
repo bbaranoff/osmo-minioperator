@@ -12,7 +12,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 # Release the .debs come from (debs.lock holds their SHA-256).
 ARG DEB_URL=https://github.com/bbaranoff/osmo-operator/releases/download/debs-17042026
 # DSP ROM 3606 dump: full URLs, tried in order; the first one with the right SHA-256 wins.
-ARG ROM_MIRRORS="https://gist.githubusercontent.com/bbaranoff/ba2746dd4fe6117475d95f791bf7df35/raw/16a4e486776315ecdf6c8972c58e877fa19785c5/calypso_dsp.txt https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt"
+ARG ROM_MIRRORS="https://www.freecalypso.org/pub/GSM/Calypso/dsp-rom-3606-dump.txt"
 ENV container=docker \
     OSMO_IMAGE=1
 SHELL ["/bin/bash", "-c"]

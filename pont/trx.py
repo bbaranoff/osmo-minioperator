@@ -7,6 +7,7 @@ import threading
 import time
 
 from . import gsm
+from .demux import Demultiplexeur
 
 log = logging.getLogger("pont")
 
@@ -76,11 +77,12 @@ CLCK_PAUSE_PLAFOND = int(os.environ.get("PONT_CLCK_PAUSE_PLAFOND", "38"))
 # osmo-bts-trx >= 1.12.0 (commit 0199c108, "shut down on stale clock indication from transceiver"): an IND
 # more than MAX_FN_SKEW = 50 frames BEHIND its timer, with more than 50 frames (230.75 ms) of wall-clock time
 # not accounted for by the FN advance since the previous IND, makes the BTS EXIT ("Stale CLCK.ind", "TRX clock
-# skew too high"); before 1.12 it re-aligned harmlessly. Seen on 2026-11-08 with 1.12.0: the slow regime let
-# the lead reach 60-113 frames, the raw IND killed the BTS, the cell vanished ("no cell available").
+# skew too high"); before 1.12 it re-aligned harmlessly. Seen on 2026-11-08 with 1.12.0 (osmo-minioperator):
+# the slow regime let the lead reach 60-113 frames, the raw IND killed the BTS, the cell vanished.
 # So: (1) the lead is bounded whatever its size (SKEW_ZONE 0 = no upper limit; the old value 60 relied on
 # the re-alignment); (2) in the slow regime an IND goes out at least every CLCK_IND_MAX frames of wall time,
 # so the time not accounted for stays under 40 x 4.615 ms = 185 ms whatever the slowdown.
+# This bench pins osmo-bts 1.10.0 (Dockerfile), which re-aligns: the fix keeps it valid after an upgrade.
 CLCK_SKEW_ZONE = int(os.environ.get("PONT_CLCK_SKEW_ZONE", "0"))
 CLCK_IND_MAX = int(os.environ.get("PONT_CLCK_IND_MAX", "40"))
 
@@ -125,7 +127,7 @@ class Clock:
             return
         if not self._dit:
             self._dit = True
-            log.info("clock slaved to the DSP (%s, target advance %d frames, max slowdown x%g)",
+            log.info("horloge asservie au DSP (%s, avance visee %d trames, ralentissement max x%g)",
                      HORLOGE, self._avance, HORLOGE_MAX)
         t_prec, dsp_prec = self._t_prec, self._dsp_prec
         self._t_prec, self._dsp_prec = now, dsp
@@ -207,6 +209,38 @@ class Trx:
                            if p.isdigit() and int(p) != cfg.dsp_port]
         self.sk_copies = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if self.dsp_copies else None
         self.copies_ul = os.environ.get("PONT_DSP_COPIES_UL", "1") != "0"
+        # THE SEED (pont/graine.py): every burst also goes to the air multiplexer, which serves the
+        # other Calypso instances. Set by Graine itself; None = no seed in this bridge.
+        self.graine = None
+        # THE DEMULTIPLEXER (pont/demux.py): everything that enters the bridge is sorted onto eight
+        # lanes, one per timeslot. run_data plugs the outputs of the downlink; send_ul asks it for
+        # the frame of every uplink burst (one burst per frame and per lane).
+        self.demux = Demultiplexeur()
+        stats.demux = self.demux
+
+    def brancher_sorties(self, raccorder):
+        """The outputs of the downlink, on the eight lanes, in the order they are served."""
+        d = self.demux
+        if self.cfg.dsp_port:
+            bsp = ("127.0.0.1", self.cfg.dsp_port)
+            sk = self.sk_data
+            d.brancher("bsp", lambda tn, fn, paquet, bits: sk.sendto(paquet, bsp))
+            if self.dsp_copies:
+                def copies(tn, fn, paquet, bits):
+                    for port in self.dsp_copies:
+                        try:
+                            self.sk_copies.sendto(paquet, ("127.0.0.1", port))
+                        except OSError:
+                            pass
+                d.brancher("copies", copies)
+
+        def graine(tn, fn, paquet, bits):
+            if paquet is not None and self.graine is not None:
+                self.graine.burst(paquet)
+        d.brancher("graine", graine)
+        raccorder(d)                 # the functions of the bridge, lane by lane (Downlink.raccorder)
+        for ligne in d.plan():
+            log.info("demux : %s", ligne)
 
     def run_ctrl(self):
         while True:
@@ -217,13 +251,10 @@ class Trx:
             parts = req.split()
             cmd = parts[1] if len(parts) > 1 else ""
             args = (" " + " ".join(parts[2:])) if len(parts) > 2 else ""
-            # osmo-bts-trx expects the nominal power (dBm) in the response:
-            # "RSP NOMTXPOWER 0" seul -> "Failed to parse NOMTXPOWER response" -> exit.
-            rsp_args = (" " + os.environ.get("PONT_NOMTXPOWER", "23")) if cmd == "NOMTXPOWER" else args
-            self.sk_ctrl.sendto(("RSP %s 0%s" % (cmd, rsp_args)).encode() + b"\0", addr)
+            self.sk_ctrl.sendto(("RSP %s 0%s" % (cmd, args)).encode() + b"\0", addr)
             if self.bts_clck is None:
                 self.bts_clck = (addr[0], self.cfg.trx_base + 100)
-                log.info("BTS %s: clock armed to port %d", addr[0], self.bts_clck[1])
+                log.info("BTS %s : horloge armee vers le port %d", addr[0], self.bts_clck[1])
             if cmd not in ("SETPOWER", "NOHANDOVER"):
                 log.info("CTRL %s%s", cmd, args)
 
@@ -268,10 +299,10 @@ class Trx:
                 if lent != self._clck_lent:
                     self._clck_lent = lent
                     if lent:
-                        log.info("IND CLOCK: slow clock (x%.1f), waiting for the BTS to resume between two INDs "
-                                 "(max pause %d frames)", k, pause_max)
+                        log.info("IND CLOCK : horloge lente (x%.1f), on attend la reprise de la BTS entre deux IND "
+                                 "(pause max %d trames)", k, pause_max)
                     else:
-                        log.info("IND CLOCK: clock x%.1f, back to the fixed period of %d frames", k, periode)
+                        log.info("IND CLOCK : horloge x%.1f, retour a la periode fixe de %d trames", k, periode)
                 if not lent:
                     envoyer = attente >= periode
                     avance = 0
@@ -295,8 +326,8 @@ class Trx:
                             fn_ind = (fn_trx + av_bts - CLCK_PAUSE_PLAFOND) % gsm.HYPERFRAME
                             self._clck_bornees = getattr(self, "_clck_bornees", 0) + 1
                             if self._clck_bornees <= 20 or self._clck_bornees % 100 == 0:
-                                log.warning("IND CLOCK: BTS %d frames ahead, pause capped at %d (fn %u instead of %u, "
-                                            "%d times)", av_bts, CLCK_PAUSE_PLAFOND, fn_ind, fn_trx, self._clck_bornees)
+                                log.warning("IND CLOCK : BTS %d trames devant, pause bornee a %d (fn %u au lieu de %u, "
+                                            "%d fois)", av_bts, CLCK_PAUSE_PLAFOND, fn_ind, fn_trx, self._clck_bornees)
                     self.sk_clck.sendto(("IND CLOCK %u" % fn_ind).encode() + b"\0", self.bts_clck)
                     self._clck_t = now
                     self._clck_vu = vu
@@ -320,10 +351,12 @@ class Trx:
         self._clck_n = getattr(self, "_clck_n", 0) + 1
         if avance > CLCK_PAUSE_MAX + 10 and getattr(self, "_clck_longues", 0) < 20:
             self._clck_longues = getattr(self, "_clck_longues", 0) + 1
-            log.warning("IND CLOCK: the BTS was %d frames ahead (requested pause > %d, BTS limit 50)",
+            log.warning("IND CLOCK : la BTS avait %d trames d'avance (pause demandee > %d, limite BTS 50)",
                         avance, CLCK_PAUSE_MAX)
 
-    def run_data(self, on_burst):
+    def run_data(self, raccorder):
+        self.brancher_sorties(raccorder)
+        demux = self.demux.descendant
         while True:
             data, addr = self.sk_data.recvfrom(2000)
             self.bts_data = addr
@@ -352,13 +385,14 @@ class Trx:
                     bits_dsp = self.cipher.apply(bits, fn, False)
                 hdr = bytes([tn & 0x07]) + struct.pack(">L", fn) + bytes([data[5] if len(data) > 5 else 0, 0, 0])
                 paquet = hdr + bytes(1 if b else 0 for b in bits_dsp)
-                self.sk_data.sendto(paquet, ("127.0.0.1", self.cfg.dsp_port))
-                for port in self.dsp_copies:
-                    try:
-                        self.sk_copies.sendto(paquet, ("127.0.0.1", port))
-                    except OSError:
-                        pass
-            on_burst(tn, fn, bits)
+            elif self.graine is not None and self.graine.ecoute():
+                # grgsm setup: no BSP of its own, the packet is built for the air alone
+                paquet = (bytes([tn & 0x07]) + struct.pack(">L", fn)
+                          + bytes([data[5] if len(data) > 5 else 0, 0, 0]) + bytes(1 if b else 0 for b in bits))
+            else:
+                paquet = None
+            # THE DEMULTIPLEXER: to the outputs of lane tn (the BSP, the copies, the seed, the bridge)
+            demux(tn, fn, paquet, bits)
 
     # Decipher the downlink before passing it to the BSP: yes for the gr-gsm
     # shunt, no in the DSP setup (TrxDsp) where the ROM does it itself.
@@ -398,7 +432,10 @@ class Trx:
             return base == plan.sdcch_dl[ss]
         return (fn - (m51 - base)) % 102 == plan.sacch_dl102[ss]
 
-    def send_ul(self, tn, fn, burst, cipher):
+    def send_ul(self, tn, fn, burst, cipher, source=1):
+        """An uplink burst to the BTS. source: 1 the bench mobile, N the instance N of the air."""
+        if not self.demux.montant(tn, fn, source):
+            return                             # another source holds this frame of the lane
         if self.bts_data is None:
             return
         if cipher:
@@ -409,13 +446,16 @@ class Trx:
         # The UPLINK also goes to the copies (PONT_DSP_COPIES), marked 0xA5 at byte 6: the BSP
         # (calypso_bsp.c, CALYPSO_AIR_NIVEAUX) files it separately and only plays it in a window tuned
         # to the uplink frequency (rssi, UL view). PONT_DSP_COPIES_UL=0 disables it.
-        if self.dsp_copies and self.copies_ul:
+        vers_air = self.graine is not None and self.graine.ecoute()
+        if self.copies_ul and (self.dsp_copies or vers_air):
             paquet = bytes([tn & 0x07]) + struct.pack(">L", fn) + bytes([0, 0xA5, 0]) + bytes(1 if b else 0 for b in burst)
             for port in self.dsp_copies:
                 try:
                     self.sk_copies.sendto(paquet, ("127.0.0.1", port))
                 except OSError:
                     pass
+            if vers_air:
+                self.graine.burst(paquet)      # the air gives it to every instance (UL view, rssi)
         if self.record:
             self.record.feed_ul(fn, tn, burst)
 

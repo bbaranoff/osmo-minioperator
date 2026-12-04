@@ -18,11 +18,24 @@ os.environ.setdefault("PONT_UL_RETARD_MAX", "26")
 # The Kc is kept after the release (pont/dsp/uplink.py): the retention is
 # what keeps it readable once montant.c is back in clear.
 os.environ.setdefault("PONT_KC_RETENTION", "1")
-# The downlink also goes to the BSP of instance 4 (banc-rssi, udp 6762): with
-# a classic BTS, the rssi application has no other source (the air only relays
-# the TX ring of the instance 1 Calypso, here the mobile). Without rssi
-# running, the copy goes to an empty port. PONT_DSP_COPIES= (empty) cuts it.
-os.environ.setdefault("PONT_DSP_COPIES", "6762")
+# THE AIR MULTIPLEX IS NO LONGER HERE. The bridge is the SEED (pont/graine.py, udp 6791): it holds the
+# BTS and the bench mobile. Every other Calypso instance (a lone firmware of tools/osmo-firmware-seul.sh,
+# a listener of tools/osmo-ms-ajouter.sh) is served by the multiplexer pont/air.py --graine, which the
+# bridge launches (PONT_AIR=0: by hand): downlink to its BSP, uplink read in its TX ring, by instance:
+#   BSP port  6702 + 10 * (N - 1) + (30 if N >= 3)   -> 2: 6712, 3: 6752, 4: 6762, 5: 6772, 6: 6782
+#   TX ring   /dev/shm/calypsoN/calypso_tx_rom
+# PONT_INSTANCES (default "2 3 4 5 6") names the instances the air serves.
+# PONT_DSP_COPIES keeps the RAW copies of the downlink only (6790: the air view of
+# tools/osmo-ms-pont.py). A port the air serves is taken out of it: a launcher that still sets
+# "6762 6790" would otherwise give instance 4 every burst twice.
+_instances = [int(n) for n in os.environ.get("PONT_INSTANCES", "2 3 4 5 6").replace(",", " ").split()
+              if n.isdigit() and int(n) >= 2]
+os.environ["PONT_INSTANCES"] = " ".join(str(n) for n in _instances)
+_air = os.environ.get("PONT_AIR", "1") != "0" and os.environ.get("PONT_GRAINE_PORT", "6791") not in ("", "0")
+_servis = {6702 + 10 * (n - 1) + (30 if n >= 3 else 0) for n in _instances} if _air else set()
+os.environ["PONT_DSP_COPIES"] = " ".join(
+    p for p in os.environ.get("PONT_DSP_COPIES", "6790").replace(",", " ").split()
+    if not (p.isdigit() and int(p) in _servis))
 
 sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from pont.dsp import main

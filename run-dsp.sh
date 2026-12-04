@@ -16,8 +16,9 @@
 #   osmo-bsc            talks to STP + MGW, carries the BTS OML
 #   osmo-bts-trx        the air-side BTS (TRXD 5700-5702)
 #   osmo-pcu/sgsn/ggsn/sip-connector   the rest of the stack (best effort)
-# then the DSP chain (c54x_exe/run.sh MODE=dsp PONT=1):
-#   c54x_exe --arm  ->  qosmo (ARM+L1)  ->  osmocon  ->  mobile  ->  pont_dsp.py
+# then the DSP chain (c54x_exe/run.sh MODE=dsp PONT=1, three phases):
+#   dspcon (c54x_exe --arm)  ->  qosmocon (QEMU ARM+L1, romload)  ->  mobile
+#   ->  norf pont (pont/pont_dsp.py)  +  norf vsp (voice port)
 #
 #   ./run-dsp.sh            start everything
 #   ./run-dsp.sh --stop     stop everything
@@ -55,8 +56,9 @@ say() { printf '\033[1m[run-dsp]\033[0m %s\n' "$*"; }
 # then KILL), shared state in /dev/shm, /tmp sockets and databases erased. A
 # leftover read back at the next start (dedicated channel, Kc, ROM rings...)
 # keeps the mobile from locking on. The logs are kept for analysis.
-MOTIFS_PILE=( "^/usr/bin/osmo-" "^/usr/sbin/asterisk" "c54x_exe --arm" "qemu-system-arm -M calypso"
-              "osmocon -m romload" "^/usr/local/bin/mobile" "pont/pont_dsp[.]py" "pont[.]vsp_audio"
+MOTIFS_PILE=( "^/usr/bin/osmo-" "^/usr/sbin/asterisk" "dspcon " "c54x_exe --arm" "qosmocon "
+              "qemu-system-arm -M calypso" "osmocon -m romload" "^/usr/local/bin/mobile"
+              "pont/norf[.]py" "pont/pont_dsp[.]py" "pont[.]vsp_audio"
               "gdb-telnet[.]py" "--device=gsm_" "socket=$PULSE_LOCAL" )
 stop_all() {
     say "stopping everything (fresh container state)"
@@ -197,11 +199,14 @@ else
 fi
 
 # ── The DSP chain ────────────────────────────────────────────────────────────
-# c54x_exe/run.sh runs DSP + qosmo (ARM+L1) + osmocon + mobile + pont_dsp.py.
-# PONT_PY points to this repo's pont/ package.
+# c54x_exe/run.sh runs dspcon + qosmocon (QEMU ARM+L1, romload) + mobile, then
+# norf: the bridge (pont_dsp.py) and the voice port. Everything it would take
+# from osmo-operator (norf and the pont/ package, lib/ms-cfg.sh) is in this repo.
 say "starting the DSP chain (MODE=dsp PONT=1)"
 export MODE=dsp PONT=1
+export NORF="${NORF:-$HERE/pont/norf.py}"
 export PONT_PY="${PONT_PY:-$HERE/pont/pont_dsp.py}"
+export MS_CFG_LIB="${MS_CFG_LIB:-$HERE/lib/ms-cfg.sh}"
 export OSMOCON="${OSMOCON:-$GSM_ROOT/osmocom-bb/src/host/osmocon/osmocon}"
 export MOBILE="${MOBILE:-$(command -v mobile || echo /usr/local/bin/mobile)}"
 export QOSMO="${QOSMO:-$GSM_ROOT/qosmo}"
@@ -220,15 +225,11 @@ export CALYPSO_VSP="${CALYPSO_VSP:-1}"
 export IQ="${IQ:-none}" INSNS="${INSNS:-120000}" LOCKSTEP="${LOCKSTEP:-1}"
 export CALYPSO_RHEA_DMA_XFER="${CALYPSO_RHEA_DMA_XFER:-1}"
 export CALYPSO_BSP_STREAM="${CALYPSO_BSP_STREAM:-1}"
-# ROM vocoder and uplink speech, as in osmo-operator (14-demarrage.sh): without
-# these C54x emulator flags, the ROM encodes the silence frame and the 600
-# echo stays mute.
-for _kv in CALYPSO_NORM_TC=0 CALYPSO_C54X_BCTC_NORM=1 PONT_UL_RAW_TCH=1 \
-           CALYPSO_C54X_BCD_CARRY=1 CALYPSO_C54X_OVM_LOGIQUE=1 CALYPSO_MAC=1 \
-           CALYPSO_C54X_BCD_TC=1 CALYPSO_C54X_BCTC_COMBO=1; do
-    _k="${_kv%%=*}"; [ -n "${!_k+x}" ] || export "$_kv"
-done
-unset _kv _k
+# The C54x core switches of the ROM vocoder (CALYPSO_MAC, CALYPSO_C54X_BCD_*,
+# CALYPSO_NORM_TC=0...) are run.sh's defaults since c54x_exe 95d9576: not repeated
+# here. Uplink speech: run.sh only sets PONT_UL_RAW_TCH with BANC_VOCODEUR=rom,
+# kept at "hote" above, so it is set here; without it the 600 echo stays mute.
+export PONT_UL_RAW_TCH="${PONT_UL_RAW_TCH:-1}"
 audio_pulse
 "$C54X/run.sh" || { say "DSP chain FAILED"; exit 1; }
 

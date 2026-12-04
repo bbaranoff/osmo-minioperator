@@ -25,17 +25,20 @@ injecté dans le micro du mobile revient par l'écho du 600. Vérifié par `./ve
 | Élément | Choix |
 |---|---|
 | Couche physique du mobile | **mode DSP** : `c54x_exe` = TMS320C54x avec la mask-ROM TI (3606), hors QEMU |
-| ARM + layer1 | `qosmo` (QEMU Calypso) exécute le firmware osmocom-bb `layer1.highram.elf` |
-| Couches 2/3 du mobile | `mobile` d'osmocom-bb, relié au firmware par `osmocon` (L1CTL) |
+| ARM + layer1 | `qosmocon` lance QEMU Calypso (qosmo) sur le firmware osmocom-bb `layer1.highram.elf` et fait le romload |
+| Couches 2/3 du mobile | `mobile` d'osmocom-bb, relié au firmware par L1CTL (`/tmp/osmocom_l2`) |
 | Voix | **vocodeur ROM** : `tch-voice io-handler l1phy` (pas de gapk) ; le DSP code et décode le FR |
-| Port voix | SP0 modélisé (`CALYPSO_VSP=1`) ↔ `pont/vsp_audio.py` ↔ PulseAudio (`gsm_audio` / `gsm_mic`) |
+| Port voix | SP0 modélisé (`CALYPSO_VSP=1`) ↔ `norf vsp` (`pont/vsp_audio.py`) ↔ PulseAudio (`gsm_audio` / `gsm_mic`) |
 | Données | `tch-data io-handler unix-sock`, format `ti` |
-| Radio | BTS `osmo-bts-trx` ↔ `pont/pont_dsp.py` (TRXC/TRXD 5700-5702) ↔ BSP du DSP (UDP 6702) |
+| Radio | BTS `osmo-bts-trx` ↔ `norf pont` (`pont/pont_dsp.py`, TRXC/TRXD 5700-5702) ↔ BSP du DSP (UDP 6702) |
 | Rythme DSP | 120000 instructions/trame, LOCKSTEP=1, `CALYPSO_BSP_STREAM=1`, `CALYPSO_RHEA_DMA_XFER=1` |
 
-Les drapeaux de l'émulateur C54x du profil « vocodeur ROM » d'osmo-operator
+Les drapeaux de l'émulateur C54x du profil « vocodeur ROM »
 (`CALYPSO_MAC`, `CALYPSO_C54X_BCD_*`, `CALYPSO_C54X_OVM_LOGIQUE`, `CALYPSO_NORM_TC=0`…)
-sont posés par `run-dsp.sh` : sans eux le port voix n'est jamais armé et l'appel est muet.
+sont les défauts de `c54x_exe/run.sh` ; `run-dsp.sh` pose en plus `CALYPSO_VSP=1` et
+`PONT_UL_RAW_TCH=1` : sans eux le port voix n'est jamais armé et l'appel est muet.
+
+**Mode DSP seul** : ni gnuradio, ni gr-gsm, ni grgsm_exe ne sont installés.
 
 La mask-ROM du DSP (version 3606) est le code de Texas Instruments publié en dump par le
 projet FreeCalypso. Elle **n'est pas dans ce dépôt** : `c54x_exe/rom/fetch-rom.sh` la
@@ -73,17 +76,18 @@ sudo ./docker-run.sh
 ./verif.sh              # dans le conteneur : verdict en une commande
 ```
 
-Par défaut, qosmo et c54x_exe sont installés depuis les `.deb` de la release
-[`debs-2026-11-08-en`](https://github.com/bbaranoff/osmo-minioperator/releases/tag/debs-2026-11-08-en)
-(SHA-256 vérifiés dans le `Dockerfile`, ~2 min de build). La mask-ROM TI du DSP n'y est pas :
-`rom/fetch-rom.sh` la télécharge et la vérifie au build, dans les deux modes.
+Rien n'est compilé : le `Dockerfile` lance `install.sh`, qui installe les `.deb` d'**une seule
+release d'osmo-operator**,
+[`debs-17042026`](https://github.com/bbaranoff/osmo-operator/releases/tag/debs-17042026),
+chacun vérifié par son SHA-256 dans `debs.lock` : c54x_exe, qosmo + qosmocon, le firmware,
+osmocom-bb, osmo-gapk et la pile Osmocom (paquets OBS figés dans la release, donc les mêmes
+versions à chaque build). La mask-ROM TI du DSP n'y est pas : `install.sh` la télécharge et la
+vérifie. Pour compiler depuis les sources, c'est le `packaging/` d'osmo-operator.
 
-Pour compiler qosmo et c54x_exe depuis les sources (commits figés) et refaire les `.deb` :
+Poids : environ 1 Go de `.deb` à télécharger (qosmo seul : 760 Mo, il embarque son arbre de build).
 
-```bash
-sudo docker build -t osmo-minioperator:src --build-arg BUILD_DEB=1 .   # ~4-5 min
-sudo IMG=osmo-minioperator:src ./make-debs.sh                          # -> ./debs/*.deb + SHA256SUMS
-```
+Changer de release : `--build-arg DEB_URL=...` et un `debs.lock` refait depuis les
+`SHA256SUMS` de la nouvelle release.
 
 `docker-run.sh` monte le socket PulseAudio de l'hôte : **sans lui on n'entend rien**
 (la voix circule quand même dans un PulseAudio local, et `verif.sh` la mesure).
@@ -140,10 +144,9 @@ gdb  : stop  puis  bt  puis  go  (la cible tourne en « continue & » ; stop = i
   `telnet 0 44444` (`gdb-telnet.py`, lancée par `run.sh`) et la commande `gdb` de
   `harvard.sh` ne peuvent pas s'y connecter. Pour les utiliser, quitter d'abord le gdb du panneau.
 - `stop` met en pause l'ARM, donc aussi le DSP (LOCKSTEP) : pendant un appel, faire `go` vite.
-- L'image installe objdump et gas tic54x (binutils 2.21.1, vérifié en SHA-256, étage `tic54x`
-  du `Dockerfile`) : `harvard.sh` désassemble la ROM à PC et assemble côté P. `isa_test` n'est pas
-  installé (avertissement en rouge au démarrage) : `pas` n'est pas disponible. Le côté API RAM
-  (`d@`, `d@!`) fonctionne.
+- Le `.deb` de c54x_exe apporte objdump et gas tic54x (binutils 2.42, `build-tic54x/`) et
+  `isa_test` : `harvard.sh` désassemble la ROM à PC, assemble côté P, et `pas` est disponible.
+  Le côté API RAM (`d@`, `d@!`) fonctionne.
 - `harvard.sh stop`, `go` et `dsp` lisent les registres du DSP dans `/proc/<pid>/mem` : il faut
   `--cap-add SYS_PTRACE`, que `docker-run.sh` donne.
 - Accès navigateur (optionnel, désactivé par défaut) : `sudo TTYD=1 ./docker-run.sh ./consoles.sh`, puis
@@ -158,9 +161,9 @@ gdb  : stop  puis  bt  puis  go  (la cible tourne en « continue & » ; stop = i
 sudo bash install.sh
 ```
 
-Installe les paquets, compile qosmo, c54x_exe et osmocom-bb (`make nofirmware` dans `src/`),
-récupère le firmware et la ROM, puis pose les configs dans `/etc/osmocom`, `/etc/asterisk`
-et `/root/.osmocom/bb/mobile.cfg`.
+Le même script que l'image : les `.deb` de `debs.lock` (rien n'est compilé), la ROM, puis les
+configs dans `/etc/osmocom`, `/etc/asterisk` et `/root/.osmocom/bb/mobile.cfg`. `DEB_DIR=` pour
+des `.deb` déjà téléchargés, `ROM_DUMP=` pour une copie locale du dump de la ROM.
 
 ## Lancer
 
@@ -172,8 +175,10 @@ et `/root/.osmocom/bb/mobile.cfg`.
 
 Chaque composant est lancé **comme une application** (pas de service systemd) :
 osmo-stp, osmo-hlr (+ provisioning de l'abonné), osmo-mgw, osmo-msc, osmo-bsc, osmo-sgsn,
-osmo-ggsn, asterisk, osmo-sip-connector, puis la chaîne DSP (`c54x_exe/run.sh MODE=dsp PONT=1`),
-et enfin osmo-bts-trx et osmo-pcu une fois le pont à l'écoute.
+osmo-ggsn, asterisk, osmo-sip-connector, puis la chaîne DSP (`c54x_exe/run.sh MODE=dsp PONT=1` :
+dspcon, qosmocon, mobile, puis `norf` pour le pont et le port voix), et enfin osmo-bts-trx et
+osmo-pcu une fois le pont à l'écoute. Ce que `run.sh` irait chercher dans osmo-operator
+(`pont/norf.py`, le paquet `pont/`, `lib/ms-cfg.sh`) est copié dans ce dépôt.
 
 osmo-sgsn, osmo-ggsn et osmo-pcu sont lancés pour que la cellule soit la même que celle
 d'osmo-operator (indicateur GPRS dans les System Information). **Le GPRS n'est pas
@@ -246,8 +251,9 @@ hangup 1
 
 | Chemin | |
 |---|---|
-| `Dockerfile` | image : debs Osmocom + Asterisk, qosmo, c54x_exe, osmocom-bb, firmware |
-| `install.sh` | même chose en natif |
+| `Dockerfile` | image : lance `install.sh` |
+| `install.sh` | `.deb` de `debs.lock`, ROM DSP, configs ; image et natif |
+| `debs.lock` | les `.deb` de la release et leurs SHA-256 |
 | `run-dsp.sh` | lancement de l'opérateur en mode DSP |
 | `start.sh` | entrypoint du conteneur |
 | `consoles.sh` | session tmux, trois consoles (DSP, gdb ARM, VTY) ; pas lancée par défaut (le conteneur ouvre un shell) |
@@ -255,11 +261,25 @@ hangup 1
 | `docker-run.sh` | `docker run` avec l'audio de l'hôte, sans `--privileged` |
 | `verif.sh` | verdict automatique : LU + appels au 600, voix DL et UL |
 | `verif_rom.sh` | preuve que la ROM DSP des miroirs est le dump FreeCalypso (SHA-256, SHA-512, `cmp`) |
-| `make-debs.sh` | `.deb` de qosmo et c54x_exe tirés d'une image `BUILD_DEB=1` |
 | `configs/` | configs Osmocom et mobile figées ; `configs/asterisk/` |
-| `pont/` | pont TRX ↔ DSP et pont audio VSP (repris d'osmo-operator) |
+| `pont/` | `norf`, pont TRX ↔ DSP et pont audio VSP (copie d'osmo-operator ffbef33) |
+| `lib/ms-cfg.sh` | paramètres du mobile, sourcé par `c54x_exe/run.sh` (copie d'osmo-operator ffbef33) |
 
 ## Version vérifiée
+
+**À revérifier** avec les `.deb` de `debs-17042026` : `./run-dsp.sh && ./verif.sh` n'a pas encore
+tourné sur cette image. Vérifié sans la ROM : toutes les bibliothèques de la chaîne sont trouvées
+(étape 3 d'`install.sh`), la console gdb lit les sources du firmware, les versions Osmocom sont
+celles de `configs/versions-verifiees.txt`, et `run.sh` va jusqu'au lancement du DSP.
+
+| Composant (`debs.lock`) | Commit |
+|---|---|
+| [qosmo](https://github.com/bbaranoff/qosmo) + qosmocon | `cd47547` |
+| [c54x_exe](https://github.com/bbaranoff/c54x_exe) | `02a4d76` |
+| [firmware](https://github.com/bbaranoff/firmware) | `cb97f3f` |
+| [osmocom-bb](https://gitea.osmocom.org/phone-side/osmocom-bb) | `eac4eed1` |
+
+### Vérification précédente
 
 **Vérifié le 2026-11-08** sur l'image construite depuis les sources (`BUILD_DEB=1`) aux commits
 ci-dessous, lancée comme `docker-run.sh` (dont `SYS_PTRACE`) : LU ACCEPT, 2 appels sur 2 vers le 600
@@ -273,7 +293,7 @@ sur 2 vers le 600, voix descendante (RMS max 4652 / 4768) et montante (1 kHz ren
 Vérification précédente : commit [`33cc0f2`](https://github.com/bbaranoff/osmo-minioperator/commit/33cc0f2), 2026-10-29
 (détail : [Tests](#tests)). `install.sh` (natif) n'est pas couvert.
 
-Les dépôts compilés au build sont figés par `git checkout` (Dockerfile et `install.sh`) :
+Commits de cette vérification (compilés au build à l'époque) :
 
 | Dépôt | Commit |
 |---|---|
@@ -287,8 +307,8 @@ La ROM DSP est tirée de FreeCalypso
 `dsp-rom-3606-dump.txt` est vérifié en SHA-256 (`e35798f5…`) au `curl` comme au `fetch-rom.sh`.
 `ROM_MIRRORS` (`--build-arg` pour Docker, variable pour `install.sh`) donne une liste d'URL
 du dump essayées dans l'ordre : la première dont le SHA-256 est le bon est retenue, la source
-importe donc peu (`aucun miroir valide` si aucune ne convient). Par défaut : le gist
-épinglé sur sa révision, fc-magnetite, puis freecalypso.org.
+importe donc peu. Par défaut : le gist épinglé sur sa révision, puis freecalypso.org
+(fc-magnetite retiré : 404).
 
 **Preuve que c'est le même fichier que chez FreeCalypso** : `./verif_rom.sh` retélécharge
 l'original sur freecalypso.org et chaque miroir, affiche SHA-256 et SHA-512, compare chaque
@@ -296,9 +316,8 @@ copie octet par octet (`cmp`) et rend un verdict (`--local FICHIER` pour une cop
 code 0 si tout est identique). Le même script est dans
 [c54x_exe](https://github.com/bbaranoff/c54x_exe) et [osmo-operator](https://github.com/bbaranoff/osmo-operator).
 
-Les paquets viennent du dépôt `osmocom:latest`, qui évolue et **ne garde qu'une version
-par paquet** : on ne peut donc pas les pinner (`osmo-msc=1.16.0` échouerait dès la release
-suivante). Le build compare l'image à `configs/versions-verifiees.txt`, affiche un
+Le dépôt `osmocom:latest` ne garde qu'une version par paquet : les paquets Osmocom sont donc
+pris dans la release d'osmo-operator, qui les fige (`debs.lock`). Le build compare l'image à `configs/versions-verifiees.txt`, affiche un
 `ATTENTION` en cas d'écart (liste dans `/opt/GSM/osmo-minioperator/versions-image.txt`)
 et, avec `--build-arg STRICT_VERSIONS=1`, échoue. Versions de la vérification :
 osmo-stp 2.3.0, osmo-hlr 1.9.5, osmo-mgw 1.16.1, osmo-msc 1.16.0, osmo-bsc 1.15.0,
@@ -393,25 +412,25 @@ Vous devriez avoir reçu une copie de la GNU General Public License avec ce prog
 (fichier [`LICENSE`](LICENSE)). Sinon, voir <https://www.gnu.org/licenses/>.
 
 La GPLv3 couvre le contenu de ce dépôt : `Dockerfile`, scripts (`install.sh`,
-`run-dsp.sh`, `start.sh`, `consoles.sh`, `docker-run.sh`, `verif.sh`, `verif_rom.sh`), `configs/` et `pont/`.
+`run-dsp.sh`, `start.sh`, `consoles.sh`, `docker-run.sh`, `verif.sh`, `verif_rom.sh`), `configs/`, `pont/` et `lib/`.
 
 ### Attributions
 
-Les composants ci-dessous ne sont pas dans ce dépôt : ils sont installés (paquets) ou
-récupérés et compilés au build. Chacun reste sous sa propre licence et à ses auteurs.
+Les composants ci-dessous ne sont pas dans ce dépôt : ils sont installés depuis les `.deb`
+de la release d'osmo-operator (`debs.lock`) ou les paquets Ubuntu. Chacun reste sous sa propre licence et à ses auteurs.
 
 | Composant | Origine | Licence |
 |---|---|---|
-| `pont/`, gabarits de `configs/` | [osmo-operator](https://github.com/bbaranoff/osmo-operator), Bastien Baranoff | GPLv3 |
+| `pont/`, `lib/ms-cfg.sh`, gabarits de `configs/` | [osmo-operator](https://github.com/bbaranoff/osmo-operator), Bastien Baranoff | GPLv3 |
 | qosmo (QEMU Calypso) | [bbaranoff/qosmO](https://github.com/bbaranoff/qosmO), Bastien Baranoff ; fork de [QEMU](https://www.qemu.org) | GPLv3 (ajouts) ; QEMU : GPLv2, voir `COPYING` |
 | c54x_exe (DSP hors QEMU) | [bbaranoff/c54x_exe](https://github.com/bbaranoff/c54x_exe), Bastien Baranoff | GPLv3 |
 | Firmware Calypso `layer1.highram.*` | [bbaranoff/firmware](https://github.com/bbaranoff/firmware), construit depuis osmocom-bb | GPLv2+ |
-| osmocom-bb (`mobile`, `osmocon`) | [Osmocom](https://osmocom.org), phone-side/osmocom-bb | GPLv2+ |
-| libosmocore, libosmo-gprs, osmo-pcu, osmo-ggsn | [Osmocom](https://osmocom.org) (paquets `.deb` officiels) | GPLv2+ |
+| osmocom-bb (`mobile`, `osmocon`), osmo-gapk | [Osmocom](https://osmocom.org), phone-side/osmocom-bb | GPLv2+ |
+| libosmocore, libosmo-gprs, osmo-pcu, osmo-ggsn | [Osmocom](https://osmocom.org) (paquets `.deb` officiels, figés dans la release) | GPLv2+ |
 | osmo-msc, osmo-bsc, osmo-bts, osmo-hlr, osmo-mgw, osmo-trx, osmo-sgsn, osmo-sip-connector | [Osmocom](https://osmocom.org) (paquets `.deb` officiels) | AGPLv3+ |
 | osmo-stp (libosmo-sigtran) | [Osmocom](https://osmocom.org) (paquets `.deb` officiels) | voir le projet |
 | Asterisk | [Sangoma / Asterisk](https://www.asterisk.org) (paquets Ubuntu) | GPLv2 |
-| Mask-ROM du DSP Calypso (3606) | Texas Instruments ; dump publié par le projet [FreeCalypso](https://www.freecalypso.org) | code TI, **hors GPL** : non inclus dans ce dépôt, téléchargé au build par `rom/fetch-rom.sh` de c54x_exe |
+| Mask-ROM du DSP Calypso (3606) | Texas Instruments ; dump publié par le projet [FreeCalypso](https://www.freecalypso.org) | code TI, **hors GPL** : non inclus dans ce dépôt ni dans les `.deb`, téléchargé et vérifié par `install.sh` |
 
 Merci aux projets Osmocom, osmocom-bb, QEMU, FreeCalypso et Asterisk, sans lesquels
 rien de tout ça ne tournerait.

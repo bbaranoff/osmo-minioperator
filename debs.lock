@@ -1,0 +1,74 @@
+# debs.lock - the .debs of osmo-minioperator, all from ONE release of osmo-operator:
+#   https://github.com/bbaranoff/osmo-operator/releases/tag/debs-17042026
+# sha256sum -c format. install.sh downloads each file from $DEB_URL (or takes it from
+# $DEB_DIR), checks it against this list, then installs them all with apt in one go.
+#
+# Calypso chain (osmo-operator builds, no DSP ROM inside: it is fetched separately):
+#   c54x_exe 02a4d76, qosmo + qosmocon cd47547, firmware cb97f3f, osmocom-bb eac4eed1,
+#   osmo-gapk (libosmogapk: mobile links to it). Listed at the end of the file.
+796c64d5f0a87594f2df423639d091ffd441e9e9b5e0292c98781113b431604d  osmo-build-calypso-firmware_0.git.cb97f3f.noble_amd64.deb
+f34753040f6ca2226ebd315a3136183783d00e4f7c4d92183f78296c125a6260  osmo-build-osmocom-bb_0.git.eac4eed1.noble_amd64.deb
+a39033153c1070a1e9cc980021cd184bb2673c6d6251ffdfe5de4c24425de649  osmo-build-qosmo_0.git.cd47547.noble_amd64.deb
+b53dd859353c9978e62a200176f6b3042d5bb253a4f0e9f9d4a36a07de41caf5  osmo-build-qosmocon_0.git.cd47547.noble_amd64.deb
+374211708469f69ee9c61e869a4ab67001654115e88ad1edc8ee2381a8d5168f  c54x-exe-norom_0.git.02a4d76.qcd47547.noble_amd64.deb
+# Osmocom network stack (OBS osmocom:latest packages, frozen in the release; osmocom-latest
+# and osmocom-keyring are dummies the libraries depend on: they add no apt source)
+8887990fc1f16a98011e322e4db4c8d9c978d0a3959dac9c90cbd78b998ab5f1  libasn1c1_0.9.39_amd64.deb
+1cf6af0859b240a0e5fb8a39a6adf7cca21b08e46ad22ba81af84f1fc7be7a26  libgtp11_1.15.0_amd64.deb
+d1117447824626a37b09c5762566c1b45ad47141c8e0b179e016b9d8014d302c  libgtpnl-dev_1.3.3_amd64.deb
+479163bcd8757ca00d86a19fb25e95b46cc6eca53103c0ca35ccff69e337da61  libgtpnl0_1.3.3_amd64.deb
+9a2373258aab643bd3849d63e00bffc705e86810fdf7ba085e67b409a9448d19  libosmo-abis-dev_2.2.0_amd64.deb
+8d2bb29192430373f7fde622a96e1ca86ffe5010b44cf86422f9577747dddd41  libosmo-asn1-tcap-dev_0.3.0_amd64.deb
+1d809e0f8b50ef497ebe0edf2b3fcda2de813c200dae0fc8d1ce95735ca9a7e1  libosmo-asn1-tcap1_0.3.0_amd64.deb
+507eddeb99a6af1f6c04ecfa2b1576abb5ac31eedbe15c972fa256131f9154d3  libosmo-csn1-1_0.2.1_amd64.deb
+5209509e95396ca6c6d6ef3d80571890d41a758b60c3befc566278bdcfdc2fda  libosmo-csn1-dev_0.2.1_amd64.deb
+954d24a9486a628ec4d56712fa907ae712f7e4f968d2d2513d7829798785dcb3  libosmo-gprs-gmm-dev_0.2.1_amd64.deb
+7d24a828db0e57b3038b254a87c714f527c7e88b82351ebf40643b43d6a0d696  libosmo-gprs-gmm1_0.2.1_amd64.deb
+461b4d5bad6770e14303a2413b479d8f9d6b6f5b1aa2470d427be4aa866af347  libosmo-gprs-llc-dev_0.2.1_amd64.deb
+cbc3c6d08cc6274e356a0943cc61f712e1531d998d2e80fd289346c15488d68f  libosmo-gprs-llc1_0.2.1_amd64.deb
+e3823796d5d0290a4aa301f8e9a80610077e048d0d6e96b40bd7f9eb29f880a9  libosmo-gprs-rlcmac-dev_0.2.1_amd64.deb
+2b53232b8950d4ff9afcac272511c530d4eac539959a19f316b5dd426bc36a24  libosmo-gprs-rlcmac1_0.2.1_amd64.deb
+4c53700df3e054b5bcfe2b528a249f28c68a733ba97d24034ba13337a94f39b8  libosmo-gprs-sm-dev_0.2.1_amd64.deb
+76db5979450dc4943c466c1979b4c29b8ed62a3d0023aebd52ac4803e6810c14  libosmo-gprs-sm1_0.2.1_amd64.deb
+16d5f0c97c0cc933bdf0e6011ff5acb48284a5771c506cb7881b496c806c7303  libosmo-gprs-sndcp-dev_0.2.1_amd64.deb
+e659bfc988245eda6d896a875fd582f9fbb768047dee5ea5cea41e0c0d862d43  libosmo-gprs-sndcp1_0.2.1_amd64.deb
+8f5d1e966135522a15eb73b0739210e20ca6b5aefac64e4dd0b91091a4eccd6b  libosmo-gsup-client-dev_1.9.5_amd64.deb
+2d2de27b3494e65e51090882986b547a5ab49e003210c9a799b315a812a7b9a4  libosmo-gsup-client0_1.9.5_amd64.deb
+caa2b4e2e6f4147587e67432cfc1d610683068b0063de2b5033bd11239ea5774  libosmo-mgcp-client-dev_1.16.1_amd64.deb
+c35b36da1f514aa50393af3ea7581302055c85c0314134e31e867928b63c5f2f  libosmo-mgcp-client16_1.16.1_amd64.deb
+22254f5dacbaa732d540ab696f6c2a6a3103933fefaa6c60b16146283c1cc5df  libosmo-mslookup1_1.9.5_amd64.deb
+9f1e92ed37adf430be0a330fde50dd0c6a1616a0bb6a15c53155fdf6fb320ba0  libosmo-netif-dev_1.8.0_amd64.deb
+f8df24b44db2a31032d0ad2ec6da9d90fe59fdc1655d2f58dd3380f1680ba532  libosmo-ranap7_1.8.1_amd64.deb
+f02004e2f062883ab55407d844714cefc464a3d86e4245fde1e18b7a46eca0b9  libosmo-sigtran-dev_2.3.0_amd64.deb
+adbb2ce54babaf5ce54919419fc758e47338f35ce291ba01b8923559a46b8fa5  libosmo-sigtran12_2.3.0_amd64.deb
+71c54cbd7cf8d857fe8961382001f979def218f932d6218360c5a6a67bf1d333  libosmoabis17_2.2.0_amd64.deb
+a8cd8f2c738e9313623f7a52a26e8d6b6268b1a482093151c10dbc95a1e51a7b  libosmocodec4_1.14.2_amd64.deb
+43e3457cb76fab60f985baafba395ea8a35ed98badee9a227f715a0d0ae8390b  libosmocoding0_1.14.2_amd64.deb
+399be3d3d86cba7ba8188300e63f4ca783703067e479209d8de10d4f407be012  libosmocore-dev_1.14.2_amd64.deb
+5f52c5077ec05dabcefdba0b40368c93fb6f03b2defd5cb80a7da2744a7feb0c  libosmocore-utils_1.14.2_amd64.deb
+59e8a18d6a2966e1017fd39f8876b56078cb666d0670ed310ffdc564c5d267ea  libosmocore22_1.14.2_amd64.deb
+00c86c3f85fa9d99c93ce850938c1eb4b5d58cc491990e45dac60fe68f301346  libosmocore_1.14.2_amd64.deb
+748abe5342dc22eee4a1bcd799bab509e6b817d875c155664921c51e4b8f49ba  libosmoctrl0_1.14.2_amd64.deb
+789ff249b84dcd668eaff802367af378d579bd801e28ad0d55c099d6259e85cc  libosmogb14_1.14.2_amd64.deb
+bd6a33e463a1ba9b88261cb1c0d1e4eb34b3dcc17d4c231f8be2885bfbb341de  libosmogsm20_1.14.2_amd64.deb
+cda5f2f606436fc4c3ecafd3573888d3bd5138afc7f6497b225d104d4509f831  libosmoisdn0_1.14.2_amd64.deb
+530479f45c307cdee33e8c665541b1bded5848f07ffc68d4e1cafeb7ac0d7ee9  libosmonetif11_1.8.0_amd64.deb
+53dae5f34057fa2dca84b0094b2786eb518c2d2b93bb200b123a571a62341e16  libosmosim2_1.14.2_amd64.deb
+c0010e82c98ddb40c766c317d79189344c6eb3a2e16cb6e177892befdc0f7c4d  libosmotrau11_2.2.0_amd64.deb
+54d1ef2e49665b679813bcaba455a57507d60edc5a786abe84a973b896d7bffb  libosmousb0_1.14.2_amd64.deb
+bad5ac2a84cee7870b5c12738988edf899d80eab59fcabdb3673cd34854efa4f  libosmovty13_1.14.2_amd64.deb
+b2592f378285b020b2bfb3b45bce47f4d93e40cb8a1a5b7af5ff6d9ac89015a8  libsmpp1_1.14.6_amd64.deb
+047b9a315dd40bd8e2c55e022edd748d80c8ef39291bd37103ec01a511a825d9  libsmpp34-dev_1.14.6_amd64.deb
+0edd397cde685202a39517c06f78afe691fc4ba80d8b00f92ab62e544638e5c0  osmo-bsc_1.15.0_amd64.deb
+ced2240971b981f67d0f2dbfa47d8b739d200c33b976d9947e474c56f5cd894f  osmo-bts-trx_1.12.0_amd64.deb
+bdf4a81fb8d89cdafbaf02f6bd2ba66fef5902fa4b3d89b68f50e25485fd5d2f  osmo-ggsn_1.15.0_amd64.deb
+af65f927b6a42f5798078ca25ffeb74c13b676690643ea4ed9aed4f44b9c1755  osmo-hlr_1.9.5_amd64.deb
+9c388704c6557011e0effade91d842a6c53712605e76cc733ba72f96ade8bc3d  osmo-mgw_1.16.1_amd64.deb
+b5164e0720d20d4634498844ddbe3600bf529618cedda902b539b1dc5acdae96  osmo-msc_1.16.0_amd64.deb
+37f5845fa0264d8a45ec47093a69d2ac492956f6550bdf318f83e4b9641f7009  osmo-pcu_1.5.3_amd64.deb
+a7345691246e7d39c2e813c3c811ffd8aac188cf958efde661d9e1c7e1ea5b62  osmo-sgsn_1.13.2_amd64.deb
+dc5d1892b34f46bd5f921b889feead4ab497407ce0e5ff03b968f4fadf83c520  osmo-sip-connector_1.7.2_amd64.deb
+b1aeb2c1eba77e0ae5906f509a7549c1cb488d4d4a4a8e21fc7fdbe5460f2685  osmo-stp_2.3.0_amd64.deb
+14b3974d6fd79476bbec4db001ffafe678e44fccf520e8da90b19b15a546db92  osmocom-keyring_1.1.1_amd64.deb
+deab5382d8832c1c6722076f50a5324662d955bf3b4001c5a671056b4431734a  osmocom-latest_1.1.0_amd64.deb
+d0f872c5a0fdeb42c6bef5076c2620fe78fa83798dbadd9cf4e8a93793b2b9bd  osmo-build-osmo-gapk_0.git.hr.noble_amd64.deb

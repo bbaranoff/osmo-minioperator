@@ -3,7 +3,8 @@ import os
 import socket
 import struct
 
-from . import gsm
+from . import graine, gsm
+from .tchh import TchHRecepteur
 
 _dcch_gen = [0]   # generation of calypso_dcch_cfg (IMM ASS), see CHANNEL RELEASE
 # RA of the TI firmware's last RACHs (dsp/uplink.py, noter_rach) and time of the last IMM ASS
@@ -19,6 +20,10 @@ def noter_rach(ra):
     del _rach_ra[:-3]
 
 log = logging.getLogger("pont")
+
+# THE OTHER CALYPSO INSTANCES are served by the air multiplexer (pont/air.py --graine): their RACHs,
+# their IMMEDIATE ASSIGNMENT and their dedicated timeslot live there. The bridge only hands every
+# IMMEDIATE ASSIGNMENT to the seed (pont/graine.py).
 
 TCH_DL_PATH = "/dev/shm/calypso_tch_dl"
 TCH_DL_SLOTS = 16
@@ -77,6 +82,7 @@ class Downlink:
         self.tch_last_fn = None
         self.sacch_acc = {}
         self._deciphered = {}
+        self.rx_h = None        # TchHRecepteur of the current TCH/H, see _tch_h
         tch.on_close.append(self._tch_reset)
 
     def _tch_reset(self):
@@ -84,21 +90,55 @@ class Downlink:
         self.tch_last_fn = None
         self.sacch_acc = {}
         self._deciphered = {}
+        self.rx_h = None
+
+    # THE EIGHT LANES OF THE DEMULTIPLEXER (pont/demux.py), EACH ON ITS FUNCTIONS OF THE BRIDGE.
+    # What a lane carries is the phys_chan_config of its timeslot (osmo-bsc.cfg):
+    #   TS0 CCCH+SDCCH4   sch (SCH -> the mobile's clock), signalisation (BCCH, CCCH, SDCCH/4 and
+    #                     its SACCH, plan CCCH+SDCCH4), tch
+    #   SDCCH8            signalisation (plan SDCCH8), tch
+    #   TCH/F, TCH/H, ... tch
+    # "tch" is plugged on every lane: it only takes the bursts of the timeslot the ASSIGNMENT
+    # COMMAND gave (Tch.active_tn), and a dynamic timeslot may become one. The recording
+    # (PONT_RECORD) hears the eight lanes.
+    def fonctions(self, tn):
+        """(name, function) of lane tn: the function takes (tn, fn, burst)."""
+        plan = gsm.plan_for(self.timeslots.get(tn, ""))
+        noms = (["sch"] if tn == 0 else []) + (["signalisation"] if plan is not None else []) + ["tch"]
+        sch = tn == 0
+        tch, signalling, feed, actif = self._tch, self._signalling, self.feed, self.tch.active_tn
+
+        def voie(tn, fn, burst):
+            if sch and fn % 51 in gsm.SCH_SLOTS_51:
+                if gsm.sch_decode(burst):
+                    feed.sch(fn)
+            elif tn == actif():
+                tch(tn, fn, burst)
+            elif plan is not None:
+                signalling(tn, fn, burst, plan)
+        return "+".join(noms), voie
+
+    def raccorder(self, demux):
+        """Plugs every lane of the demultiplexer on its functions (Trx.run_data calls this)."""
+        demux.nommer(self.timeslots)
+        if self.record:
+            feed_dl = self.record.feed_dl
+            demux.brancher("enregistrement", lambda tn, fn, paquet, bits: feed_dl(fn, tn, bits))
+        self._voies = {}
+        for tn in range(8):
+            nom, f = self.fonctions(tn)
+            self._voies[tn] = f
+            # one output per lane: two lanes with the same functions do not share their plan
+            demux.brancher("%s(TS%d)" % (nom, tn), lambda tn, fn, paquet, bits, f=f: f(tn, fn, bits), 1 << tn)
 
     def dispatch(self, tn, fn, burst):
+        """A burst without the demultiplexer (tests): the same functions, by its timeslot."""
         if self.record:
             self.record.feed_dl(fn, tn, burst)
-        if tn == 0 and fn % 51 in gsm.SCH_SLOTS_51:
-            if gsm.sch_decode(burst):
-                self.feed.sch(fn)
-            return
-        if tn == self.tch.active_tn():
-            self._tch(tn, fn, burst)
-            return
-        phys = self.timeslots.get(tn, "")
-        plan = gsm.plan_for(phys)
-        if plan is not None:
-            self._signalling(tn, fn, burst, plan)
+        voies = getattr(self, "_voies", None)
+        if voies is None:
+            voies = self._voies = {t: self.fonctions(t)[1] for t in range(8)}
+        voies[tn & 7](tn, fn, burst)
 
     def _active_subchannel(self, tn, plan):
         ded = self.dedicated.plan()
@@ -159,6 +199,7 @@ class Downlink:
             self.cipher.release("IMMEDIATE ASSIGNMENT")
             if mt == gsm.RR_IMMEDIATE_ASSIGNMENT:
                 self._imm_ass_dcch(l2, fn0)
+                graine.imm_ass(l2, fn0)
         if mt in gsm.SI_TYPES:
             self.feed.l2(fn0, gsm.GSMTAP_BCCH, l2, tn)
         elif mt in gsm.CCCH_TYPES:
@@ -244,7 +285,7 @@ class Downlink:
             import time
             ra = l2[7]
             if ra not in _rach_ra or time.monotonic() - _imm_ass_retenue[0] < IMM_ASS_GARDE_S:
-                log.info("IMMEDIATE ASSIGNMENT (fn=%u): SDCCH TS%d SS%d for RA 0x%02x, ignored (mobile RACH: %s)",
+                log.info("IMMEDIATE ASSIGNMENT (fn=%u) : SDCCH TS%d SS%d pour RA 0x%02x, ignoree (RACH du mobile : %s)",
                          fn, cn & 7, ss, ra, " ".join("0x%02x" % r for r in _rach_ra) or "-")
                 return
             _imm_ass_retenue[0] = time.monotonic()
@@ -252,7 +293,7 @@ class Downlink:
         from .state import ecrire_dcch
         _dcch_gen[0] += 1                                  # cancels a pending deferred release
         ecrire_dcch(kind, ss, cn)
-        log.info("IMMEDIATE ASSIGNMENT (fn=%u): SDCCH/%d TS%d SS%d -> calypso_dcch_cfg (TI firmware)",
+        log.info("IMMEDIATE ASSIGNMENT (fn=%u) : SDCCH/%d TS%d SS%d -> calypso_dcch_cfg (firmware TI)",
                  fn, 8 if kind else 4, cn & 7, ss)
 
     def _rr_downlink(self, l2, fn):
@@ -260,9 +301,12 @@ class Downlink:
         if mt == gsm.RR_ASSIGNMENT_COMMAND and len(l2) > off + 4:
             b0, b1, b2 = l2[off + 2], l2[off + 3], l2[off + 4]
             if (b1 >> 4) & 1:
-                log.warning("ASSIGNMENT COMMAND with frequency hopping: TCH not armed (fn=%u)", fn)
+                log.warning("ASSIGNMENT COMMAND avec saut de frequence : TCH non arme (fn=%u)", fn)
                 return
-            self.tch.arm(b0 & 0x07, (b1 >> 5) & 0x07, ((b1 & 0x03) << 8) | b2)
+            ct = gsm.chan_nr_tch(b0)
+            half, ss = (ct[0], ct[1]) if ct else (False, 0)
+            self.tch.arm(b0 & 0x07, (b1 >> 5) & 0x07, ((b1 & 0x03) << 8) | b2,
+                         half, ss, gsm.assignment_chan_mode(l2, off))
         elif mt == gsm.RR_CHANNEL_RELEASE:
             self.tch.release_requested("CHANNEL RELEASE")
             self._liberer_dcch_ti(fn, "CHANNEL RELEASE")
@@ -284,9 +328,9 @@ class Downlink:
         delai = float(os.environ.get("PONT_DCCH_REL_DELAI", "1.5"))
         def _liberer():
             if _dcch_gen[0] == gen:
-                self.tch.close("%s, deferred release (TI firmware)" % quoi)
+                self.tch.close("%s, liberation differee (firmware TI)" % quoi)
                 ecrire_dcch(DCCH_RELEASED, 0, 0)
-                log.info("%s (fn=%u): calypso_dcch_cfg released after %.1f s (TI firmware)", quoi, fn, delai)
+                log.info("%s (fn=%u) : calypso_dcch_cfg libere apres %.1f s (firmware TI)", quoi, fn, delai)
         t = threading.Timer(delai, _liberer)
         t.daemon = True
         t.start()
@@ -294,6 +338,9 @@ class Downlink:
     def _tch(self, tn, fn, burst):
         if gsm.is_dummy(burst):
             self.stats.dl_dummy += 1
+            return
+        if self.tch.half:
+            self._tch_h(tn, fn, burst)
             return
         if fn % 26 == gsm.sacch_tf_frame(tn):
             self._tch_sacch(tn, fn, burst)
@@ -328,6 +375,58 @@ class Downlink:
         else:
             self.stats.tch_crc += 1
 
+    def _decode_tch_h(self, items, odd):
+        """Decoder for TchHRecepteur: items are (fn, burst) or None. Same ciphering rule as
+        _decode_tch: global state first, a valid FACCH/H proves the downlink is ciphered."""
+        def coder(chiffre):
+            out = []
+            for it in items:
+                if it is None:
+                    out.append(bytes(116))
+                elif chiffre:
+                    out.append(self._ciphered([it])[0])
+                else:
+                    out.append(gsm.coded_from_burst(it[1]))
+            return out
+        if self.cipher.current() is None:
+            return gsm.tch_hr_decode(coder(False), odd)
+        if self.cipher.dl_active:
+            return gsm.tch_hr_decode(coder(True), odd)
+        rc, data = gsm.tch_hr_decode(coder(False), odd)
+        if rc == gsm.MACBLOCK_LEN:
+            return rc, data
+        rc2, data2 = gsm.tch_hr_decode(coder(True), odd)
+        if rc2 == gsm.MACBLOCK_LEN:
+            first = next(it for it in items if it is not None)
+            self.cipher.confirm_dl(first[0])
+            return rc2, data2
+        return rc, data
+
+    def _tch_h(self, tn, fn, burst):
+        """TCH/H(ss) downlink monitor: SACCH/TH of our subchannel, FACCH/H (CHANNEL RELEASE)
+        and GSM-HR speech counters. The speech itself is decoded by the DSP ROM."""
+        ss = self.tch.ss
+        if fn % 26 in (12, 25):
+            if fn % 26 == gsm.sacch_t_frame(tn, ss):
+                self._tch_sacch(tn, fn, burst)
+            return
+        if self.rx_h is None or self.rx_h.ss != ss:
+            self.rx_h = TchHRecepteur(ss)
+        res = self.rx_h.feed(fn, (fn, burst), self._decode_tch_h)
+        if res is None:
+            return
+        rc, data = res
+        if rc == gsm.HR_BYTES:
+            self.stats.tch_dl += 1
+        elif rc == gsm.MACBLOCK_LEN:
+            self.stats.tch_facch_dl += 1
+            self.feed.l2(fn, gsm.GSMTAP_TCH_H, data, tn)
+            if gsm.rr_message_type(data)[1] == gsm.RR_CHANNEL_RELEASE:
+                self.tch.release_requested("CHANNEL RELEASE (FACCH/H)")
+                self._liberer_dcch_ti(fn, "CHANNEL RELEASE (FACCH/H)")
+        else:
+            self.stats.tch_crc += 1
+
     def _noter_parole(self, fn, fr):
         n = getattr(self, "_parole_n", 0)
         if n >= 4000:
@@ -341,7 +440,7 @@ class Downlink:
         self._parole_n = n + 1
 
     def _tch_sacch(self, tn, fn, burst):
-        start = gsm.sacch_tf_block_base(tn)
+        start = gsm.sacch_t_block_base(tn, self.tch.ss if self.tch.half else None)
         block = fn - ((fn % 104 - start) % 104)
         acc = self.sacch_acc.setdefault(block, [])
         acc.append((fn, burst))
